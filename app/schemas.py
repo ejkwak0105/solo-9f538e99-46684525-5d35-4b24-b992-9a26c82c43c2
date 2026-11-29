@@ -41,7 +41,7 @@ class ProbeSample(BaseModel):
 
 class RoundResult(BaseModel):
     round_id: int
-    status: str = Field(..., description="locked 校时成功 / failed 校时失败")
+    status: str = Field(..., description="locked 校时成功 / failed 校时失败 / cancelled 被重置取消")
     reason: str
     selected_upstreams: list[str]
     probes_sent: int

@@ -3,6 +3,9 @@
 校时有效时按 NTP 协议回校正后的时间（stratum=3）；未同步或旧结果到期时
 回 LI=3 / stratum=16，设备据此拒绝采用该时间。校时进行中不中断服务，
 继续返回尚未到期的旧结果。
+
+重置闸门：每个请求在收到时报下当前供时代次，应答前用同代次取锁定结果；
+若期间发生过重置，即便该请求在重置前已到达，也一律回 LI=3 / stratum=16。
 """
 from __future__ import annotations
 
@@ -67,24 +70,28 @@ class RelayUdpServer:
                 continue
             if req.vn != VERSION or req.mode != 3:
                 continue
-            lock = self._engine.current_lock()
-            if lock is None:
-                # 未同步/已到期：LI=3（告警，未同步）+ stratum 16，时间戳仍填但不得被采用
-                now_raw = self._clock.now()
-                reply = build_server_packet(
-                    request=data, recv_ts=now_raw, transmit_ts=now_raw,
-                    stratum=16, ref_id=b"UNSY", ref_ts=0.0, li=3)
-            else:
-                t2 = self.corrected_now(lock)
-                t3 = self.corrected_now(lock)
-                reply = build_server_packet(
-                    request=data, recv_ts=t2, transmit_ts=t3,
-                    stratum=RELAY_STRATUM, ref_id=b"LOCK",
-                    ref_ts=lock.ref_ts)
-            try:
-                self._sock.sendto(reply, addr)
-            except OSError:
-                pass
+            # 收到请求时即固定供时代次：重置前已到达的请求，若其应答生成时
+            # 已跨过重置，也必须按未同步回答。判定与发送在同一把引擎状态锁内
+            # 完成，杜绝“已判为同步、发出前被重置”的窗口。
+            epoch = self._engine.serving_epoch()
+            with self._engine.answer_guard(epoch) as lock:
+                if lock is None:
+                    # 未同步/已到期/已重置：LI=3（告警，未同步）+ stratum 16
+                    now_raw = self._clock.now()
+                    reply = build_server_packet(
+                        request=data, recv_ts=now_raw, transmit_ts=now_raw,
+                        stratum=16, ref_id=b"UNSY", ref_ts=0.0, li=3)
+                else:
+                    t2 = self.corrected_now(lock)
+                    t3 = self.corrected_now(lock)
+                    reply = build_server_packet(
+                        request=data, recv_ts=t2, transmit_ts=t3,
+                        stratum=RELAY_STRATUM, ref_id=b"LOCK",
+                        ref_ts=lock.ref_ts)
+                try:
+                    self._sock.sendto(reply, addr)
+                except OSError:
+                    pass
 
     def query(self, timeout_s: float = 2.0) -> dict:
         """演练用：作为普通 NTP 客户端向中继自己发一个 UDP 探测并解析回包。"""

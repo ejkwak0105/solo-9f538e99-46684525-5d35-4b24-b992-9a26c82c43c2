@@ -14,7 +14,8 @@ import httpx
 from fastapi import FastAPI, HTTPException
 
 from .clocks import ReferenceClock, RelayClock, UpstreamClock
-from .engine import RoundBusyError, RoundEngine, UnknownUpstreamError, UpstreamEntry
+from .engine import (RoundBusyError, RoundCancelledError, RoundEngine,
+                     UnknownUpstreamError, UpstreamEntry)
 from .registry import (DEFAULT_UPSTREAM_IDS, UpstreamRegistry,
                        build_remote_registry, control_base_url)
 from .relay_udp import RelayUdpServer
@@ -109,9 +110,10 @@ def create_app(*, embedded: bool = True,
         lock = engine.current_lock()
         last = engine.last_outcome()
         if lock is None:
-            # 区分“从未成功”和“旧结果到期”
-            ever_locked = any(o.status == "locked" for o in engine.history())
-            status_text = "expired 旧校时结果已到期" if ever_locked else "unsynced 尚未同步"
+            # 区分“重置/从未成功”和“旧结果到期”；重置会推进供时代次
+            status_text = ("expired 旧校时结果已到期"
+                           if engine.ever_locked_since_reset()
+                           else "unsynced 尚未同步（已重置或从未校时）")
             return RelayState(
                 synced=False, status=status_text,
                 raw_bias_ms=app.state.relay_clock.bias * 1000.0,
@@ -175,13 +177,23 @@ def create_app(*, embedded: bool = True,
         if unknown:
             raise HTTPException(404, f"未知上游 {unknown}，可选 {registry.ids()}")
         engine: RoundEngine = app.state.engine
+        # 收到请求即固定供时代次：若在注册轮次前发生了重置，本轮按取消结算，
+        # 保证重置成功后旧请求不会占用 active、也不会再发探测。
+        request_epoch = engine.serving_epoch()
         try:
             outcome = engine.run_round(
                 upstream_ids=req.upstream_ids,
                 max_probes=req.max_probes,
                 round_timeout_s=req.round_timeout_s,
                 tolerance_ms=req.tolerance_ms,
-                ttl_s=req.ttl_s)
+                ttl_s=req.ttl_s,
+                request_epoch=request_epoch)
+        except RoundCancelledError as exc:
+            # 取消不占用“忙”状态：只有请求到达后、注册轮次前已发生重置的请求
+            # 会走到这里（其余取消由执行线程以结果返回）。原请求答取消。
+            if exc.outcome is not None:
+                return _round_out(exc.outcome)
+            raise HTTPException(409, str(exc))
         except RoundBusyError as exc:
             raise HTTPException(409, str(exc))
         except UnknownUpstreamError as exc:
@@ -194,10 +206,12 @@ def create_app(*, embedded: bool = True,
         return [_round_out(o) for o in app.state.engine.history()]
 
     @app.post("/relay/reset", tags=["校时"],
-              summary="清除中继当前校时结果（回到未同步，模拟冷启动）")
+              summary="重置中继：立即清除校时结果并取消在途轮次（不等上游回包）")
     def reset_relay() -> dict:
-        app.state.engine.clear_lock()
-        return {"status": "cleared", "synced": False}
+        engine: RoundEngine = app.state.engine
+        cancelled_round = engine.reset()
+        return {"status": "reset", "synced": False,
+                "cancelled_active_round": cancelled_round}
 
     @app.post("/relay/bias", tags=["校时"],
              summary="修改中继原始钟固定偏差（毫秒，仅演练用）")

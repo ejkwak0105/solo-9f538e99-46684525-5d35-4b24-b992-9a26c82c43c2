@@ -9,6 +9,12 @@ services:
     ports:
       - "11001:11001/udp"
       - "9001:9001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9001/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
 
   ntp2:
     build: .
@@ -20,6 +26,12 @@ services:
     ports:
       - "11002:11002/udp"
       - "9002:9002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9002/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
 
   ntp3:
     build: .
@@ -31,13 +43,22 @@ services:
     ports:
       - "11003:11003/udp"
       - "9003:9003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9003/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
 
   relay:
     build: .
     depends_on:
-      - ntp1
-      - ntp2
-      - ntp3
+      ntp1:
+        condition: service_healthy
+      ntp2:
+        condition: service_healthy
+      ntp3:
+        condition: service_healthy
     environment:
       RELAY_MODE: relay
       RELAY_UDP_PORT: "11123"
@@ -55,3 +76,9 @@ services:
     ports:
       - "8000:8000"
       - "11123:11123/udp"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
