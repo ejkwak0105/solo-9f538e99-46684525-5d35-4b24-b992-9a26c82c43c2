@@ -1,0 +1,57 @@
+services:
+  ntp1:
+    build: .
+    environment:
+      RELAY_MODE: upstream
+      UPSTREAM_ID: ntp1
+      UDP_PORT: "11001"
+      CONTROL_PORT: "9001"
+    ports:
+      - "11001:11001/udp"
+      - "9001:9001"
+
+  ntp2:
+    build: .
+    environment:
+      RELAY_MODE: upstream
+      UPSTREAM_ID: ntp2
+      UDP_PORT: "11002"
+      CONTROL_PORT: "9002"
+    ports:
+      - "11002:11002/udp"
+      - "9002:9002"
+
+  ntp3:
+    build: .
+    environment:
+      RELAY_MODE: upstream
+      UPSTREAM_ID: ntp3
+      UDP_PORT: "11003"
+      CONTROL_PORT: "9003"
+    ports:
+      - "11003:11003/udp"
+      - "9003:9003"
+
+  relay:
+    build: .
+    depends_on:
+      - ntp1
+      - ntp2
+      - ntp3
+    environment:
+      RELAY_MODE: relay
+      RELAY_UDP_PORT: "11123"
+      RELAY_BIAS_MS: "1250"
+      CONTROL_PORT: "8000"
+      NTP1_HOST: ntp1
+      NTP1_PORT: "11001"
+      NTP1_CONTROL: http://ntp1:9001
+      NTP2_HOST: ntp2
+      NTP2_PORT: "11002"
+      NTP2_CONTROL: http://ntp2:9002
+      NTP3_HOST: ntp3
+      NTP3_PORT: "11003"
+      NTP3_CONTROL: http://ntp3:9003
+    ports:
+      - "8000:8000"
+      - "11123:11123/udp"
